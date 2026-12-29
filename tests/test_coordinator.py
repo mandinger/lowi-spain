@@ -5,7 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock, patch
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.lowi_spain.api import (
     LowiAccountData,
@@ -20,6 +24,7 @@ from custom_components.lowi_spain.const import (
     CONF_SSO_COOKIES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    KEEPALIVE_INTERVAL,
     LOGGER,
 )
 from custom_components.lowi_spain.coordinator import LowiDataUpdateCoordinator
@@ -174,3 +179,58 @@ async def test_communication_error_does_not_trigger_reauth(hass: HomeAssistant) 
 
     assert coordinator.last_update_success is False
     assert not _reauth_flows_for_entry(hass)
+
+
+async def _fire_keepalive(hass: HomeAssistant, times: int = 1) -> None:
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + times * KEEPALIVE_INTERVAL, fire_all=True
+    )
+    await hass.async_block_till_done()
+
+
+async def test_keepalive_renews_and_persists_session(hass: HomeAssistant) -> None:
+    """The keepalive renews the session between polls and saves its cookies."""
+    client = AsyncMock()
+    client.export_cookies = Mock(return_value={"sessionid": "renewed"})
+    client.export_sso_cookies = Mock(return_value={"KEYCLOAK_IDENTITY": "renewed"})
+    coordinator = await _make_coordinator(hass, client)
+    coordinator.async_start_keepalive()
+
+    await _fire_keepalive(hass)
+
+    client.async_keep_alive.assert_awaited_once()
+    assert coordinator.config_entry.data[CONF_COOKIES] == {"sessionid": "renewed"}
+    coordinator.async_stop_keepalive()
+
+
+async def test_keepalive_expired_session_starts_reauth_and_stops(
+    hass: HomeAssistant,
+) -> None:
+    """An ended SSO session prompts for reauth and stops further renewals."""
+    client = AsyncMock()
+    client.async_keep_alive.side_effect = LowiApiAuthenticationError("expired")
+    coordinator = await _make_coordinator(hass, client)
+    coordinator.async_start_keepalive()
+
+    await _fire_keepalive(hass)
+    await _fire_keepalive(hass, times=2)
+
+    client.async_keep_alive.assert_awaited_once()
+    assert _reauth_flows_for_entry(hass)
+
+
+async def test_keepalive_transient_error_does_not_trigger_reauth(
+    hass: HomeAssistant,
+) -> None:
+    """A network failure leaves the keepalive running, without reauth."""
+    client = AsyncMock()
+    client.async_keep_alive.side_effect = LowiApiCommunicationError("down")
+    coordinator = await _make_coordinator(hass, client)
+    coordinator.async_start_keepalive()
+
+    await _fire_keepalive(hass)
+    await _fire_keepalive(hass, times=2)
+
+    assert client.async_keep_alive.await_count == 2
+    assert not _reauth_flows_for_entry(hass)
+    coordinator.async_stop_keepalive()

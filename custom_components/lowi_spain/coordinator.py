@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from homeassistant.core import callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import LowiApiAuthenticationError, LowiApiError, LowiApiWafChallengeError
-from .const import CONF_COOKIES, CONF_SSO_COOKIES
+from .const import CONF_COOKIES, CONF_SSO_COOKIES, KEEPALIVE_INTERVAL
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
+    from homeassistant.core import CALLBACK_TYPE
+
     from .api import LowiAccountData
     from .data import LowiConfigEntry
 
@@ -19,6 +26,51 @@ class LowiDataUpdateCoordinator(DataUpdateCoordinator["LowiAccountData"]):
     """Coordinator that polls Lowi for usage data across all phone lines."""
 
     config_entry: LowiConfigEntry
+    _keepalive_unsub: CALLBACK_TYPE | None = None
+    _keepalive_started: datetime | None = None
+
+    @callback
+    def async_start_keepalive(self) -> None:
+        """Start renewing the Lowi session between polls, until unload."""
+        self._keepalive_started = dt_util.utcnow()
+        self._keepalive_unsub = async_track_time_interval(
+            self.hass,
+            self._async_keep_alive,
+            KEEPALIVE_INTERVAL,
+            name="Lowi session keepalive",
+            cancel_on_shutdown=True,
+        )
+
+    @callback
+    def async_stop_keepalive(self) -> None:
+        """Stop renewing the session. Safe to call more than once."""
+        if self._keepalive_unsub is not None:
+            self._keepalive_unsub()
+            self._keepalive_unsub = None
+
+    async def _async_keep_alive(self, _now: datetime) -> None:
+        """Renew the session once; ask for reauth if Lowi has ended it."""
+        try:
+            await self.config_entry.runtime_data.client.async_keep_alive()
+        except LowiApiAuthenticationError:
+            # Nothing left to keep alive: a new login reloads the entry, which
+            # starts a new keepalive. The elapsed time is logged because it
+            # reveals Lowi's (otherwise unknown) maximum session length.
+            self.async_stop_keepalive()
+            self.logger.warning(
+                "Lowi ended the login session %s after this entry was loaded, "
+                "despite renewing it every %s; a new SMS code is needed",
+                dt_util.utcnow() - self._keepalive_started,
+                KEEPALIVE_INTERVAL,
+            )
+            self.config_entry.async_start_reauth(self.hass)
+        except LowiApiError as exception:
+            # Network/WAF trouble says nothing about the session: try again
+            # at the next interval.
+            self.logger.debug("Lowi session keepalive failed: %s", exception)
+        else:
+            self.logger.debug("Lowi session keepalive succeeded")
+            self._async_persist_cookies_if_changed()
 
     async def _async_update_data(self) -> LowiAccountData:
         """Fetch the latest account summary and per-line usage."""
