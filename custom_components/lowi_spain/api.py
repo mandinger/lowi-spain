@@ -283,6 +283,19 @@ def _is_keycloak_login_form(html: str) -> bool:
     return "password" in names
 
 
+def _is_otp_form(html: str) -> bool:
+    """
+    Is this the SMS-code entry form (its input is named `code`).
+
+    Getting it back after submitting a code means the code was rejected, even
+    if the page's error markup isn't one _looks_like_login_failure() knows.
+    """
+    names = {
+        dict(_ATTR_RE.findall(tag)).get("name") for tag in _INPUT_TAG_RE.findall(html)
+    }
+    return "code" in names
+
+
 def _extract_form_action(html: str, base_url: str) -> str:
     """Extract and resolve a login form's action URL from a Keycloak page."""
     for tag in _FORM_TAG_RE.findall(html):
@@ -476,6 +489,7 @@ class LowiApiClient:
         self._session = session
         self._phone_action_url: str | None = None
         self._otp_action_url: str | None = None
+        self._otp_accepted = False
         # A refresh drops and replaces `sessionid`, so it must not run in the
         # middle of a poll's data calls.
         self._session_lock = asyncio.Lock()
@@ -587,21 +601,50 @@ class LowiApiClient:
             msg = "Lowi rejected the phone selection step"
             raise LowiApiAuthenticationError(msg)
         self._phone_action_url = None
+        self._otp_accepted = False
         self._otp_action_url = _extract_form_action(html, url)
 
     async def async_submit_otp(self, code: str) -> LowiAccountData:
-        """Submit the SMS one-time code, completing the login."""
+        """
+        Submit the SMS one-time code, completing the login.
+
+        Safe to call again after any failure: a rejected code can be corrected,
+        and once a code has been accepted (it is single-use) a further call
+        only retries fetching the account data.
+        """
+        if not self._otp_accepted:
+            await self._async_post_otp(code)
+
+        try:
+            return await self.async_get_account_data()
+        except LowiApiAuthenticationError as exception:
+            # Not an auth error to the caller: that would be reported as a
+            # wrong code, which it wasn't.
+            msg = "Lowi accepted the verification code but not the new session"
+            raise LowiApiCommunicationError(msg) from exception
+
+    async def _async_post_otp(self, code: str) -> None:
+        """Post the SMS code, raising unless Lowi accepts it."""
         if self._otp_action_url is None:
             msg = "async_select_phone() must be awaited before async_submit_otp()"
             raise LowiApiError(msg)
 
-        html, _url = await self._post_html(self._otp_action_url, {"code": code})
+        html, url = await self._post_html(self._otp_action_url, {"code": code})
+        if _is_otp_form(html):
+            # Keycloak's form URL changes on every response, so a corrected
+            # code must go to the new one.
+            self._otp_action_url = _extract_form_action(html, url)
+            msg = "Invalid verification code"
+            raise LowiApiAuthenticationError(msg)
         if _looks_like_login_failure(html):
             msg = "Invalid verification code"
             raise LowiApiAuthenticationError(msg)
+        LOGGER.debug(
+            "Lowi accepted the verification code; landed on %s",
+            URL(url).with_query(None),
+        )
         self._otp_action_url = None
-
-        return await self.async_get_account_data()
+        self._otp_accepted = True
 
     async def async_get_account_data(self) -> LowiAccountData:
         """

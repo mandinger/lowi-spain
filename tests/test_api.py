@@ -266,6 +266,54 @@ async def test_submit_otp_invalid_code(aioclient_mock: AiohttpClientMocker) -> N
         await session.close()
 
 
+async def test_submit_otp_can_be_corrected_after_unmarked_rejection(
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Getting the code form back is a rejection; the retry uses its new URL."""
+    new_action_url = f"{PORTAL_BASE_URL}/otp-step-2"
+    _register_happy_path_login(aioclient_mock)
+    aioclient_mock.post(_OTP_ACTION_URL, text=otp_form_html(new_action_url))
+    aioclient_mock.post(new_action_url, text="<html>ok</html>")
+    account_data = LowiAccountData(account=LowiAccountSummary(), lines={})
+
+    client, session = _client_from_mocker(aioclient_mock)
+    try:
+        await client.async_start_login()
+        await client.async_select_phone(ACCOUNT_ID_PRIMARY)
+        with pytest.raises(LowiApiAuthenticationError):
+            await client.async_submit_otp("000000")
+        with patch.object(client, "async_get_account_data", return_value=account_data):
+            assert await client.async_submit_otp("654321") is account_data
+    finally:
+        await session.close()
+
+
+async def test_submit_otp_retry_after_accepted_code_only_refetches(
+    aioclient_mock: AiohttpClientMocker,
+) -> None:
+    """Once accepted, a single-use code isn't posted again when data fails."""
+    _register_happy_path_login(aioclient_mock)
+    aioclient_mock.post(_OTP_ACTION_URL, text="<html>ok</html>")
+    account_data = LowiAccountData(account=LowiAccountSummary(), lines={})
+
+    client, session = _client_from_mocker(aioclient_mock)
+    try:
+        await client.async_start_login()
+        await client.async_select_phone(ACCOUNT_ID_PRIMARY)
+        with patch.object(
+            client,
+            "async_get_account_data",
+            side_effect=[LowiApiAuthenticationError("rejected"), account_data],
+        ):
+            with pytest.raises(LowiApiCommunicationError):
+                await client.async_submit_otp("654321")
+            calls = aioclient_mock.call_count
+            assert await client.async_submit_otp("654321") is account_data
+            assert aioclient_mock.call_count == calls
+    finally:
+        await session.close()
+
+
 async def test_get_account_data_merges_usage_and_billing(
     aioclient_mock: AiohttpClientMocker,
 ) -> None:
