@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.loader import async_get_loaded_integration
 
 from .api import LowiApiClient
@@ -43,7 +43,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: LowiConfigEntry) -> bool
     client = LowiApiClient(
         username=entry.data[CONF_USERNAME],
         password=entry.data[CONF_PASSWORD],
-        session=async_get_clientsession(hass),
+        # Not Home Assistant's shared session: a silent refresh clears cookies
+        # by name (e.g. `sessionid`), which would hit other integrations' too.
+        session=async_create_clientsession(hass),
     )
     # Restores the session established during the config flow's NIF+password+
     # SMS-code login, so a restart doesn't force the user through that dance
@@ -78,7 +80,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: LowiConfigEntry) -> bool
     await coordinator.async_config_entry_first_refresh()
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+    # No update listener here: the coordinator saves rotated cookies to the
+    # entry, and reloading on each save would restart the whole integration.
+    # Reauth reloads the entry by itself.
+    coordinator.async_start_keepalive()
+    entry.async_on_unload(coordinator.async_stop_keepalive)
 
     return True
 
@@ -86,8 +92,3 @@ async def async_setup_entry(hass: HomeAssistant, entry: LowiConfigEntry) -> bool
 async def async_unload_entry(hass: HomeAssistant, entry: LowiConfigEntry) -> bool:
     """Handle removal of an entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-
-async def async_reload_entry(hass: HomeAssistant, entry: LowiConfigEntry) -> None:
-    """Reload config entry."""
-    await hass.config_entries.async_reload(entry.entry_id)

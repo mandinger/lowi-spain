@@ -48,7 +48,7 @@ A separate "Lowi Account" device covers figures that aren't tied to a single lin
 - Billing period end
 - Last invoice amount, status, and date
 
-Data is refreshed every 6 hours. This interval is intentionally conservative — see [CONTRIBUTING.md](CONTRIBUTING.md) for why.
+Data is refreshed every 6 hours. Between refreshes, the session is renewed every 20 minutes to avoid, where possible, Lowi asking for another SMS code. This interval is intentionally conservative — see [CONTRIBUTING.md](CONTRIBUTING.md) for why.
 
 ## Disclaimer
 

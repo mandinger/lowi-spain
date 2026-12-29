@@ -48,7 +48,7 @@ Un dispositivo separado, "Lowi Account", cubre las cifras que no están ligadas 
 - Fin del periodo de facturación
 - Importe, estado y fecha de la última factura
 
-Los datos se actualizan cada 6 horas. Este intervalo es intencionadamente conservador — consulta [CONTRIBUTING.md](CONTRIBUTING.md) para saber por qué.
+Los datos se actualizan cada 6 horas. Entre actualizaciones, la sesión se renueva cada 20 minutos para evitar, en lo posible, que Lowi pida otro código SMS. Este intervalo es intencionadamente conservador — consulta [CONTRIBUTING.md](CONTRIBUTING.md) para saber por qué.
 
 ## Aviso legal
 

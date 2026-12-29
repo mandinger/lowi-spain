@@ -234,6 +234,14 @@ Because `web-client` is confidential, the durable, HA-friendly approach is
   cookies against the real request path regardless of what the export function asks
   for — only *persistence across a restart* silently breaks).
 
+**Keepalive between polls — implemented, effect not yet measured:**
+- Polling is every 6 h, but `sessionid` lasts ~40 min and Keycloak ends an SSO session
+  after an idle period (stock default 30 min; Lowi's value is unknown). So every 20 min
+  (`KEEPALIVE_INTERVAL`) the coordinator runs the same `/milowi/login/` replay to reset
+  that idle timer, and saves the rotated cookies.
+- This cannot extend Keycloak's **SSO Session Max**, an absolute limit from login. When
+  the session ends anyway, a warning logs how long it lasted since the entry loaded.
+
 **Why not the shortcuts:**
 - *Direct `password` grant against Keycloak* → `web-client` is confidential and MFA is
   enforced in the browser flow; probe returned `unauthorized_client`. Not viable.

@@ -26,3 +26,10 @@ CONF_SSO_COOKIES = "sso_cookies"
 # a real request against a WAF-protected consumer login. Polling more often
 # buys nothing and increases the chance of the account/IP being flagged.
 DEFAULT_SCAN_INTERVAL = timedelta(hours=6)
+
+# How often the Keycloak SSO session is touched between polls. Keycloak drops
+# an SSO session after a period of inactivity (30 minutes by default; Lowi's
+# actual value is unmeasured) and the portal `sessionid` lasts 40 minutes, so
+# with a 6-hour poll alone both are long dead by the next poll and only a new
+# SMS code can recover. This must stay below that idle timeout.
+KEEPALIVE_INTERVAL = timedelta(minutes=20)

@@ -476,6 +476,9 @@ class LowiApiClient:
         self._session = session
         self._phone_action_url: str | None = None
         self._otp_action_url: str | None = None
+        # A refresh drops and replaces `sessionid`, so it must not run in the
+        # middle of a poll's data calls.
+        self._session_lock = asyncio.Lock()
 
     def export_cookies(self) -> dict[str, str]:
         """Export portal (www.lowi.es) session cookies, e.g. `sessionid`."""
@@ -621,6 +624,34 @@ class LowiApiClient:
         the user). A genuine WAF challenge is left alone: it means "try again
         later", not "re-authenticate".
         """
+        async with self._session_lock:
+            return await self._async_get_account_data_locked()
+
+    async def async_keep_alive(self) -> None:
+        """
+        Renew the portal session and reset Keycloak's SSO idle timer.
+
+        Goes through Keycloak rather than just calling a data endpoint: that
+        would only touch Django's `sessionid`, leaving the SSO session to idle
+        out. Raises LowiApiAuthenticationError only when Keycloak asks for the
+        password again, i.e. the SSO session is definitely gone.
+        """
+        async with self._session_lock:
+            html, url = await self._async_silent_reauth()
+        if _is_keycloak_login_form(html):
+            msg = "Lowi's SSO session has expired"
+            raise LowiApiAuthenticationError(msg)
+        if URL(url).host == URL(KEYCLOAK_BASE_URL).host:
+            # Stuck on some other Keycloak page (e.g. a server error or an
+            # unexpected extra step): not proof the session is gone.
+            msg = (
+                "The session refresh did not return to the Lowi portal; landed "
+                f"on {URL(url).with_query(None)} with {_describe_form_fields(html)}"
+            )
+            raise LowiApiCommunicationError(msg)
+
+    async def _async_get_account_data_locked(self) -> LowiAccountData:
+        """Fetch account data, refreshing the session once if it has expired."""
         try:
             return await self._async_fetch_account_data()
         except LowiApiAuthenticationError as auth_error:
@@ -638,7 +669,7 @@ class LowiApiClient:
                 raise auth_error from reauth_error
             return await self._async_fetch_account_data()
 
-    async def _async_silent_reauth(self) -> None:
+    async def _async_silent_reauth(self) -> tuple[str, str]:
         """
         Try to mint a fresh portal session without user interaction.
 
@@ -675,6 +706,8 @@ class LowiApiClient:
         _async_api_request(). The debug logging below is diagnostic only: it
         classifies the outcome (did we even have SSO cookies to ride; did we
         land back on the login form) without changing the best-effort contract.
+
+        Returns the final page's HTML and URL, for async_keep_alive() to check.
         """
         # Names only, never values: cookie names (sessionid, KEYCLOAK_IDENTITY,
         # ...) are safe to log; their values are session secrets and are not.
@@ -726,6 +759,7 @@ class LowiApiClient:
                 "retry will confirm whether a fresh session was minted.",
                 landed_path,
             )
+        return html, url
 
     async def _async_fetch_account_data(self) -> LowiAccountData:
         """Perform the actual data calls for async_get_account_data()."""

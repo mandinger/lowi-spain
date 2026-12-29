@@ -530,6 +530,38 @@ async def test_async_silent_reauth_clears_transient_flow_cookies(
         await session.close()
 
 
+@pytest.mark.parametrize(
+    ("html", "url", "expected_error"),
+    [
+        ("<html></html>", f"{PORTAL_BASE_URL}/", None),
+        (
+            login_page_html("/authenticate"),
+            f"{_KEYCLOAK_REALM_URL}auth",
+            LowiApiAuthenticationError,
+        ),
+        (
+            "<html>Server error</html>",
+            f"{_KEYCLOAK_REALM_URL}auth",
+            LowiApiCommunicationError,
+        ),
+    ],
+)
+async def test_keep_alive_classifies_landing_page(
+    html: str,
+    url: str,
+    expected_error: type[LowiApiError] | None,
+) -> None:
+    """Only a Keycloak login form counts as an expired session."""
+    async with aiohttp.ClientSession() as session:
+        client = LowiApiClient("12345678A", "password", session)
+        with patch.object(client, "_async_silent_reauth", return_value=(html, url)):
+            if expected_error is None:
+                await client.async_keep_alive()
+            else:
+                with pytest.raises(expected_error):
+                    await client.async_keep_alive()
+
+
 async def test_communication_error_on_transport_failure() -> None:
     """A transport-level failure is surfaced as a communication error."""
     session = aiohttp.ClientSession()
