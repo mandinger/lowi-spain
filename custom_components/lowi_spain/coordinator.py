@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from homeassistant.core import callback
@@ -28,6 +29,7 @@ class LowiDataUpdateCoordinator(DataUpdateCoordinator["LowiAccountData"]):
     config_entry: LowiConfigEntry
     _keepalive_unsub: CALLBACK_TYPE | None = None
     _keepalive_started: datetime | None = None
+    _keepalive_failing = False
 
     @callback
     def async_start_keepalive(self) -> None:
@@ -66,10 +68,20 @@ class LowiDataUpdateCoordinator(DataUpdateCoordinator["LowiAccountData"]):
             self.config_entry.async_start_reauth(self.hass)
         except LowiApiError as exception:
             # Network/WAF trouble says nothing about the session: try again
-            # at the next interval.
-            self.logger.debug("Lowi session keepalive failed: %s", exception)
+            # at the next interval. Warn once per outage, not every interval.
+            self.logger.log(
+                logging.DEBUG if self._keepalive_failing else logging.WARNING,
+                "Lowi session keepalive failed, retrying in %s: %s",
+                KEEPALIVE_INTERVAL,
+                exception,
+            )
+            self._keepalive_failing = True
         else:
-            self.logger.debug("Lowi session keepalive succeeded")
+            self.logger.log(
+                logging.INFO if self._keepalive_failing else logging.DEBUG,
+                "Lowi session keepalive succeeded",
+            )
+            self._keepalive_failing = False
             self._async_persist_cookies_if_changed()
 
     async def _async_update_data(self) -> LowiAccountData:

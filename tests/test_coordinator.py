@@ -33,6 +33,7 @@ from custom_components.lowi_spain.data import LowiData
 from .const import ACCOUNT_ID_PRIMARY, MOCK_CONFIG, MSISDN_PRIMARY
 
 if TYPE_CHECKING:
+    import pytest
     from homeassistant.core import HomeAssistant
 
 
@@ -221,8 +222,9 @@ async def test_keepalive_expired_session_starts_reauth_and_stops(
 
 async def test_keepalive_transient_error_does_not_trigger_reauth(
     hass: HomeAssistant,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A network failure leaves the keepalive running, without reauth."""
+    """A network failure warns once and keeps going, without reauth."""
     client = AsyncMock()
     client.async_keep_alive.side_effect = LowiApiCommunicationError("down")
     coordinator = await _make_coordinator(hass, client)
@@ -232,5 +234,11 @@ async def test_keepalive_transient_error_does_not_trigger_reauth(
     await _fire_keepalive(hass, times=2)
 
     assert client.async_keep_alive.await_count == 2
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelname == "WARNING" and "keepalive failed" in record.message
+    ]
+    assert len(warnings) == 1
     assert not _reauth_flows_for_entry(hass)
     coordinator.async_stop_keepalive()
